@@ -71,6 +71,42 @@ func parseAccountImports(text string) ([]accountImport, error) {
 		} else if err := json.Unmarshal([]byte(trimmed), &rows); err != nil {
 			return nil, errors.New("invalid account JSON")
 		}
+		if strings.HasPrefix(trimmed, "[") {
+			// Explicit account credentials take precedence over optional metadata.
+			browserExport, accountRows := false, false
+			for _, row := range rows {
+				if _, ok := row["value"]; ok {
+					browserExport = true
+				}
+				for _, key := range []string{"cookies", "hatch_sess", "hatch_gw", "hatch_vml"} {
+					if _, ok := row[key]; ok {
+						accountRows = true
+					}
+				}
+			}
+			if browserExport && !accountRows {
+				cookies := map[string]string{}
+				for _, row := range rows {
+					name, nameOK := row["name"].(string)
+					value, valueOK := row["value"].(string)
+					domain, domainOK := row["domain"].(string)
+					if !nameOK || name == "" || !valueOK || !domainOK || domain == "" {
+						return nil, errors.New("invalid browser cookie entry")
+					}
+					domain = strings.TrimPrefix(strings.ToLower(domain), ".")
+					if domain == "muse.ai" && value != "" {
+						switch name {
+						case "hatch_gw", "hatch_sess", "hatch_vml":
+							cookies[name] = value
+						}
+					}
+				}
+				if cookies["hatch_sess"] == "" {
+					return nil, errors.New("missing required hatch_sess cookie")
+				}
+				return []accountImport{{Cookies: cookies}}, nil
+			}
+		}
 		out := make([]accountImport, 0, len(rows))
 		for _, row := range rows {
 			cookies := map[string]string{}

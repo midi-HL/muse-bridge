@@ -57,7 +57,13 @@ func TestCookieImportThroughHTTPHandler(t *testing.T) {
 	body, err := json.Marshal(map[string]any{
 		"action": "accounts.import",
 		"args": map[string]any{
-			"text": "datr=synthetic;hatch_sess=synthetic-session;hatch_vml=synthetic-vml",
+			"text": `[
+				{"domain":".muse.ai","name":"hatch_sess","value":"synthetic-session"},
+				{"domain":"muse.ai","name":"hatch_gw","value":"synthetic-gateway"},
+				{"domain":".muse.ai","name":"hatch_vml","value":"synthetic-vml"},
+				{"domain":".muse.ai","name":"datr","value":"synthetic-irrelevant"},
+				{"domain":"example.com","name":"hatch_sess","value":"synthetic-foreign-session"}
+			]`,
 		},
 	})
 	if err != nil {
@@ -81,5 +87,29 @@ func TestCookieImportThroughHTTPHandler(t *testing.T) {
 	}
 	if err := json.Unmarshal(writer.Body.Bytes(), &result); err != nil || !result.OK || result.Data.Count != 1 {
 		t.Fatalf("unexpected import response: %s", writer.Body.String())
+	}
+	accounts, err := db.List(context.Background(), "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts) != 1 {
+		t.Fatalf("persisted account count=%d, want exactly one", len(accounts))
+	}
+	var cookies map[string]string
+	if err := db.Secret(context.Background(), "account", accounts[0].ID, &cookies); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"hatch_sess": "synthetic-session",
+		"hatch_gw":   "synthetic-gateway",
+		"hatch_vml":  "synthetic-vml",
+	}
+	if len(cookies) != len(want) {
+		t.Fatalf("persisted cookie count=%d, want only three Muse auth cookies", len(cookies))
+	}
+	for name, value := range want {
+		if cookies[name] != value {
+			t.Errorf("persisted cookie %q did not match Muse export", name)
+		}
 	}
 }

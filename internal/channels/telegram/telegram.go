@@ -714,6 +714,9 @@ func (ch *Channel) handleRequest(ctx context.Context, r Request) error {
 	}
 	if e != nil {
 		_ = stream.Abort(ctx)
+		if ctx.Err() == nil && !errors.Is(e, context.Canceled) {
+			_, _ = client.Send(ctx, r.ChatID, "生成失败，请稍后重试。", false)
+		}
 		return e
 	}
 	return stream.Close(ctx, resp.Text)

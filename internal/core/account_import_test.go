@@ -6,6 +6,89 @@ import (
 	"testing"
 )
 
+func TestParseBrowserCookieJSONAsSingleMuseAccount(t *testing.T) {
+	text := "[{\"domain\":\".muse.ai\",\"expirationDate\":1796465175.9,\"hostOnly\":false,\"httpOnly\":true,\"name\":\"ps_n\",\"path\":\"/\",\"secure\":true,\"value\":\"synthetic-analytics\"},{\"domain\":\".muse.ai\",\"expirationDate\":1796465175.9,\"hostOnly\":false,\"httpOnly\":true,\"name\":\"hatch_sess\",\"path\":\"/\",\"secure\":true,\"value\":\"synthetic-session\"},{\"domain\":\".muse.ai\",\"expirationDate\":1796465175.9,\"hostOnly\":false,\"httpOnly\":true,\"name\":\"hatch_vml\",\"path\":\"/\",\"secure\":true,\"value\":\"synthetic-vml\"},{\"domain\":\"example.com\",\"name\":\"hatch_gw\",\"value\":\"synthetic-foreign\"}]"
+	imports, err := parseAccountImports(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imports) != 1 {
+		t.Fatalf("browser cookie array produced %d accounts, want exactly one", len(imports))
+	}
+	want := map[string]string{"hatch_sess": "synthetic-session", "hatch_vml": "synthetic-vml"}
+	if len(imports[0].Cookies) != len(want) {
+		t.Fatalf("imported cookie names=%v, want only supported Muse auth cookies", imports[0].Cookies)
+	}
+	for name, value := range want {
+		if imports[0].Cookies[name] != value {
+			t.Errorf("cookie %q was not retained", name)
+		}
+	}
+}
+
+func TestParseBrowserCookieJSONRequiresMuseSessionCookie(t *testing.T) {
+	for name, text := range map[string]string{
+		"missing session": "[{\"domain\":\".muse.ai\",\"name\":\"hatch_vml\",\"value\":\"synthetic-vml\"}]",
+		"wrong domain":    "[{\"domain\":\"example.com\",\"name\":\"hatch_sess\",\"value\":\"synthetic-session\"}]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseAccountImports(text); err == nil {
+				t.Fatal("invalid cookie export was accepted")
+			}
+		})
+	}
+}
+
+func TestParseAccountJSONWithBrowserCookieMetadata(t *testing.T) {
+	for name, text := range map[string]string{
+		"nested cookies":    "[{\"id\":\"account-with-metadata\",\"name\":\"display-name\",\"domain\":\"muse.ai\",\"value\":\"metadata-only\",\"pool\":\"api\",\"enabled\":false,\"cookies\":{\"hatch_sess\":\"synthetic-session\"}}]",
+		"top-level cookies": "[{\"id\":\"account-with-metadata\",\"name\":\"display-name\",\"domain\":\"muse.ai\",\"value\":\"metadata-only\",\"pool\":\"api\",\"enabled\":false,\"hatch_sess\":\"synthetic-session\"}]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			imports, err := parseAccountImports(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(imports) != 1 || imports[0].ID != "account-with-metadata" {
+				t.Fatalf("account metadata changed account identity: %#v", imports)
+			}
+			got := imports[0]
+			if got.Cookies["hatch_sess"] != "synthetic-session" || got.Fields["pool"] != "api" || got.Fields["enabled"] != false {
+				t.Fatal("account credentials or routing fields were lost")
+			}
+		})
+	}
+}
+
+func TestParseBrowserCookieJSONRejectsMalformedLaterEntry(t *testing.T) {
+	prefix := "[{\"name\":\"hatch_sess\",\"value\":\"synthetic-session\",\"domain\":\".muse.ai\"},"
+	for name, entry := range map[string]string{
+		"missing domain":   "{\"name\":\"hatch_vml\",\"value\":\"synthetic-vml\"}",
+		"non-string value": "{\"name\":\"hatch_vml\",\"value\":42,\"domain\":\".muse.ai\"}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseAccountImports(prefix + entry + "]"); err == nil {
+				t.Fatal("malformed later cookie was silently accepted")
+			}
+		})
+	}
+}
+
+func TestParseBrowserCookieJSONRejectsMixedAccountRows(t *testing.T) {
+	cookie := "{\"name\":\"hatch_sess\",\"value\":\"synthetic-session\",\"domain\":\".muse.ai\"}"
+	account := "{\"id\":\"account\",\"cookies\":{\"hatch_sess\":\"synthetic-account-session\"}}"
+	for name, text := range map[string]string{
+		"cookie first":  "[" + cookie + "," + account + "]",
+		"account first": "[" + account + "," + cookie + "]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseAccountImports(text); err == nil {
+				t.Fatal("mixed cookie and account array was accepted")
+			}
+		})
+	}
+}
+
 func TestDuplicateCookieImportPreservesRoutingMetadata(t *testing.T) {
 	s, _ := testService(t)
 	ctx := context.Background()
